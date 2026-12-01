@@ -8,7 +8,8 @@ const BACKLOG = 50; // messages sent to a newcomer
 const MAX_TEXT = 400;
 const MIN_GAP_MS = 800; // per-socket flood guard
 
-type Attachment = { name: string; last: number };
+type Attachment = { name: string; last: number; room: string };
+type RoomCount = { name: string; here: number };
 type Line = { who: string; text: string };
 type Reply = { reply?: string; mood?: number; remember?: string };
 
@@ -16,12 +17,14 @@ type Reply = { reply?: string; mood?: number; remember?: string };
 // only /ws/<room> reaches this code, and each room name is its own Durable Object.
 export default {
   async fetch(request, env) {
-    const m = new URL(request.url).pathname.match(/^\/ws\/([a-z0-9-]{1,32})$/);
-    if (!m) return new Response("Not found", { status: 404 });
+    const path = new URL(request.url).pathname;
+    const m = path.match(/^\/ws\/([a-z0-9-]{1,32})$/);
+    if (!m && path !== "/lobby") return new Response("Not found", { status: 404 });
     if (request.headers.get("Upgrade") !== "websocket") {
       return new Response("Expected a WebSocket", { status: 426 });
     }
-    return env.TAVERN.getByName(m[1]).fetch(request);
+    // One Lobby for the whole app; one Tavern per room name.
+    return m ? env.TAVERN.getByName(m[1]).fetch(request) : env.LOBBY.getByName("lobby").fetch(request);
   },
 } satisfies ExportedHandler<Env>;
 
@@ -43,14 +46,16 @@ export class Tavern extends DurableObject<Env> {
   // ---- connection lifecycle (WebSocket Hibernation API) ----
 
   async fetch(request: Request) {
-    const name = (new URL(request.url).searchParams.get("name") || "").trim().slice(0, 24);
+    const url = new URL(request.url);
+    const room = url.pathname.slice("/ws/".length);
+    const name = (url.searchParams.get("name") || "").trim().slice(0, 24);
     if (!name || name.toLowerCase() === BOT.toLowerCase()) {
       return new Response("Pick another name", { status: 400 });
     }
 
     const [client, server] = Object.values(new WebSocketPair());
     this.ctx.acceptWebSocket(server);
-    server.serializeAttachment({ name, last: 0 } satisfies Attachment);
+    server.serializeAttachment({ name, last: 0, room } satisfies Attachment);
 
     const visits = this.sql.exec<{ visits: number }>(
       `INSERT INTO patrons (name, visits, last_seen) VALUES (?, 1, ?)
@@ -63,6 +68,7 @@ export class Tavern extends DurableObject<Env> {
 
     this.post("*", `${name} walks in${visits > 1 ? ` (visit #${visits})` : " for the first time"}.`);
     this.presence();
+    this.report(room);
     this.ctx.waitUntil(this.respond());
     return new Response(null, { status: 101, webSocket: client });
   }
@@ -88,9 +94,10 @@ export class Tavern extends DurableObject<Env> {
   }
 
   leave(ws: WebSocket) {
-    const { name }: Attachment = ws.deserializeAttachment();
+    const { name, room }: Attachment = ws.deserializeAttachment();
     this.post("*", `${name} leaves.`);
     this.presence(ws);
+    this.report(room, ws);
   }
 
   // Fires after QUIET_MS of silence (rescheduled by every post).
@@ -125,6 +132,13 @@ export class Tavern extends DurableObject<Env> {
 
   presence(except?: WebSocket) {
     this.broadcast({ type: "presence", names: this.present(except) }, except);
+  }
+
+  // Tell the Lobby our head-count: a Durable Object calling another one over RPC.
+  // Fire-and-forget so a Lobby hiccup never blocks the room.
+  report(room: string, except?: WebSocket) {
+    const lobby = this.env.LOBBY.getByName("lobby");
+    this.ctx.waitUntil(lobby.report(room, this.present(except).length, Date.now()).catch((err) => console.error("Lobby unreachable:", err)));
   }
 
   mood(): number {
@@ -214,6 +228,42 @@ Respond ONLY with JSON: {"reply": string, "mood": integer from -5 to 5 (your moo
       const facts = [...old.split("\n").filter(Boolean), fact].slice(-6).join("\n");
       this.sql.exec(`UPDATE patrons SET facts = ? WHERE name = ?`, facts, lastHuman);
     }
+  }
+}
+
+// The Lobby: a single Durable Object that every room reports its head-count to,
+// and that pushes the live room list to anyone watching.
+export class Lobby extends DurableObject<Env> {
+  sql: SqlStorage;
+
+  constructor(ctx: DurableObjectState, env: Env) {
+    super(ctx, env);
+    this.sql = ctx.storage.sql;
+    this.sql.exec(`CREATE TABLE IF NOT EXISTS rooms (name TEXT PRIMARY KEY, here INTEGER NOT NULL, ts INTEGER NOT NULL)`);
+  }
+
+  async fetch() {
+    const [client, server] = Object.values(new WebSocketPair());
+    this.ctx.acceptWebSocket(server);
+    server.send(JSON.stringify({ type: "rooms", rooms: this.rooms() }));
+    return new Response(null, { status: 101, webSocket: client });
+  }
+
+  // Called by Tavern over RPC. Reports from one room can arrive out of order,
+  // so an older report never overwrites a newer one.
+  async report(name: string, here: number, ts: number) {
+    this.sql.exec(
+      `INSERT INTO rooms (name, here, ts) VALUES (?, ?, ?)
+       ON CONFLICT(name) DO UPDATE SET here = excluded.here, ts = excluded.ts WHERE excluded.ts >= rooms.ts`,
+      name, here, ts);
+    const data = JSON.stringify({ type: "rooms", rooms: this.rooms() });
+    for (const ws of this.ctx.getWebSockets()) {
+      try { ws.send(data); } catch {}
+    }
+  }
+
+  rooms(): RoomCount[] {
+    return this.sql.exec<RoomCount>(`SELECT name, here FROM rooms WHERE here > 0 ORDER BY here DESC, name`).toArray();
   }
 }
 

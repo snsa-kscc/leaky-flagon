@@ -38,6 +38,8 @@
   #gate { position:fixed; inset:0; display:flex; align-items:center; justify-content:center; background:rgba(20,12,6,.85); }
   #gate form { flex-direction:column; background:var(--wood2); padding:24px; border-radius:12px; border:1px solid #5a3a22; width:min(340px,90vw); }
   #gate p { margin:0 0 4px; color:var(--dim); font-size:.9rem; }
+  .rooms { font-size:.85rem; color:var(--dim); margin-bottom:6px; }
+  .rooms a { color:var(--amber); margin-right:.6em; }
   [hidden] { display:none !important; }
 </style>
 </head>
@@ -52,6 +54,7 @@
 </header>
 <main>
   <div id="here"></div>
+  <div class="rooms" aria-live="polite"></div>
   <div id="log" role="log" aria-live="polite"></div>
   <div id="typing"></div>
   <form id="say">
@@ -68,6 +71,7 @@
     <label for="name" hidden>Your name</label>
     <input id="name" maxlength="24" placeholder="Your name" required autocomplete="nickname">
     <button>Push open the door</button>
+    <div class="rooms"></div>
   </form>
 </div>
 
@@ -144,6 +148,29 @@ $("say").onsubmit = (e) => {
   $("text").value = "";
 };
 window.addEventListener("hashchange", () => location.reload());
+
+// Live list of busy rooms, pushed by the Lobby Durable Object.
+let lobbyRetry = 0;
+function watchLobby() {
+  const proto = location.protocol === "https:" ? "wss" : "ws";
+  const lobby = new WebSocket(`${proto}://${location.host}/lobby`);
+  lobby.onopen = () => { lobbyRetry = 0; };
+  lobby.onmessage = (e) => {
+    const d = JSON.parse(e.data);
+    if (d.type !== "rooms") return;
+    for (const el of document.querySelectorAll(".rooms")) {
+      el.replaceChildren(d.rooms.length ? "Open rooms: " : "Every room is empty.");
+      for (const r of d.rooms) {
+        const a = document.createElement("a");
+        a.href = `#${r.name}`;
+        a.textContent = `#${r.name} (${r.here})`;
+        el.append(a);
+      }
+    }
+  };
+  lobby.onclose = () => setTimeout(watchLobby, Math.min(1000 * 2 ** lobbyRetry++, 15000));
+}
+watchLobby();
 
 $("name").value = me;
 $("name").focus();

@@ -31,14 +31,22 @@ Package manager is **pnpm**. Wrangler and TypeScript are project devDependencies
 ```
 browser ──ws──▶ Worker (src/index.ts default export)
                  │  /ws/<room>  → env.TAVERN.getByName(room).fetch()
+                 │  /lobby      → env.LOBBY.getByName("lobby").fetch()
                  │  everything else → static assets from ./public
                  ▼
           Tavern Durable Object (one per room name)
             ├─ WebSocket Hibernation API (ctx.acceptWebSocket, webSocketMessage/Close/Error)
             ├─ SQLite (ctx.storage.sql): messages, patrons(visits, facts), state(mood)
             ├─ Alarm: 90 s after the last *human* message → Grog speaks unprompted
-            └─ env.AI.run(llama-3.3-70b-instruct-fp8-fast, JSON-schema output)
+            ├─ env.AI.run(llama-3.3-70b-instruct-fp8-fast, JSON-schema output)
+            └─ on join/leave: RPC lobby.report(room, head-count, ts)
+                 ▼
+          Lobby Durable Object (single instance, name "lobby")
+            ├─ SQLite: rooms(name, here, ts); older reports never overwrite newer ones
+            └─ pushes the list of non-empty rooms to every /lobby WebSocket
 ```
+
+- **Lobby counts can go stale** if a room's sockets are dropped without a close event (e.g. during a deploy). The count corrects itself on that room's next join or leave.
 
 - **Rooms**: the URL hash picks the room (`/#cellar`). Room names must match `[a-z0-9-]{1,32}`.
 - **Identity**: just a name in a query param, saved in `localStorage`. There is no auth, so whoever uses a name gets that name's memories. The name "Grog" is rejected (400).

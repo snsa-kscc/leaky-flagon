@@ -6,9 +6,15 @@
   "assets": { "directory": "./public" },
   "ai": { "binding": "AI" },
   "durable_objects": {
-    "bindings": [{ "name": "TAVERN", "class_name": "Tavern" }]
+    "bindings": [
+      { "name": "TAVERN", "class_name": "Tavern" },
+      { "name": "LOBBY", "class_name": "Lobby" }
+    ]
   },
-  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Tavern"] }],
+  "migrations": [
+    { "tag": "v1", "new_sqlite_classes": ["Tavern"] },
+    { "tag": "v2", "new_sqlite_classes": ["Lobby"] }
+  ],
   "observability": { "enabled": true },
   "dev": { "port": 3000 }
 }
