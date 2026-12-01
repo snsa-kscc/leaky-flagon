@@ -15,17 +15,19 @@ _Last updated: 2026-12-01_
 
 ## Next steps
 
-1. Log in (opens the browser): `npx wrangler login`
-2. Run locally with the real AI: `npm run dev` → http://localhost:8787 (open two tabs with different names to see multiplayer)
-3. Check that Grog's JSON replies parse well (see "Risks" below), then deploy: `npm run deploy` → `https://leaky-flagon.<subdomain>.workers.dev`
-4. Watch logs live: `npm run tail`
+1. Log in (opens the browser): `pnpm exec wrangler login`
+2. Run locally with the real AI: `pnpm dev` → http://localhost:8787 (open two tabs with different names to see multiplayer)
+3. Check that Grog's JSON replies parse well (see "Risks" below), then deploy: `pnpm run deploy` → `https://leaky-flagon.<subdomain>.workers.dev`
+4. Watch logs live: `pnpm tail`
 
-Wrangler is a **project devDependency** (`npx wrangler …`), not a global install. The install scripts for `esbuild` and `workerd` were approved with `npm install-scripts approve` (stored in `package.json`).
+Package manager is **pnpm**. Wrangler and TypeScript are project devDependencies (`pnpm exec wrangler …`). The `esbuild` and `workerd` build scripts are approved via `allowBuilds` in `pnpm-workspace.yaml`.
+
+**TypeScript**: the Worker is `src/index.ts`. Binding types live in the generated `worker-configuration.d.ts`; rerun `pnpm cf-typegen` after editing `wrangler.jsonc`. Typecheck with `pnpm typecheck`.
 
 ## Architecture
 
 ```
-browser ──ws──▶ Worker (src/index.js default export)
+browser ──ws──▶ Worker (src/index.ts default export)
                  │  /ws/<room>  → env.TAVERN.getByName(room).fetch()
                  │  everything else → static assets from ./public
                  ▼
@@ -43,7 +45,7 @@ browser ──ws──▶ Worker (src/index.js default export)
 - **Flood guard**: messages under 800 ms apart on the same socket are ignored; text is capped at 400 chars.
 - **Failure mode**: if the AI call throws, everyone sees "Grog stares blankly into the middle distance." and the chat keeps working.
 
-Tunables are the constants at the top of `src/index.js` (`MODEL`, `QUIET_MS`, `HISTORY`, `BACKLOG`, …).
+Tunables are the constants at the top of `src/index.ts` (`MODEL`, `QUIET_MS`, `HISTORY`, `BACKLOG`, …).
 
 ## Verified
 
