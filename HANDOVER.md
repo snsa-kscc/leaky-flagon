@@ -24,6 +24,8 @@ Package manager is **pnpm**. Wrangler and TypeScript are project devDependencies
 
 **TypeScript**: the Worker is `src/index.ts`. Binding types live in the generated `worker-configuration.d.ts`; rerun `pnpm cf-typegen` after editing `wrangler.jsonc`. Typecheck with `pnpm typecheck`.
 
+**Local dev and Access**: `env.AI` is a remote binding, and Wrangler reaches it through the workers.dev hostname, which Access protects. `pnpm dev` therefore needs an Access service token ("leaky-flagon wrangler dev", 1-year expiry, attached to the app by the "wrangler dev token" Service Auth policy) in a git-ignored `.env` as `CLOUDFLARE_ACCESS_CLIENT_ID` / `CLOUDFLARE_ACCESS_CLIENT_SECRET`. On a new machine, create a new token rather than copying the secret around.
+
 ## Architecture
 
 ```
