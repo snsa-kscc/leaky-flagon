@@ -9,5 +9,6 @@
     "bindings": [{ "name": "TAVERN", "class_name": "Tavern" }]
   },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Tavern"] }],
-  "observability": { "enabled": true }
+  "observability": { "enabled": true },
+  "dev": { "port": 3000 }
 }

@@ -11,12 +11,12 @@ _Last updated: 2026-12-01_
 | Worker + Durable Object (rooms, WebSockets, SQLite, alarms) | ✅ Built and tested locally |
 | Frontend (`public/index.html`) | ✅ Built; served from static assets |
 | Grog's AI replies (Workers AI) | ⚠️ Written but **never run**: needs `wrangler login` first |
-| Deploy to Cloudflare | ❌ Not deployed yet |
+| Deploy to Cloudflare | ✅ https://leaky-flagon.eklektik909.workers.dev, behind Cloudflare Access (Zero Trust team `2s2`, app "Leaky Flagon", allow policy for the owner's email only) |
 
 ## Next steps
 
 1. Log in (opens the browser): `pnpm exec wrangler login`
-2. Run locally with the real AI: `pnpm dev` → http://localhost:8787 (open two tabs with different names to see multiplayer)
+2. Run locally with the real AI: `pnpm dev` → http://localhost:3000 (open two tabs with different names to see multiplayer)
 3. Check that Grog's JSON replies parse well (see "Risks" below), then deploy: `pnpm run deploy` → `https://leaky-flagon.<subdomain>.workers.dev`
 4. Watch logs live: `pnpm tail`
 
@@ -60,7 +60,7 @@ Gotcha: `wrangler dev` **exits immediately** when you're not logged in, because 
 ## Risks / open questions
 
 - **Never run against the real model.** JSON-mode output shape (`result.response` as an object vs a string) is handled both ways, but the persona and prompt quality haven't been tried yet.
-- **Public URL = open to everyone.** Anyone with the link can chat and use up the free Workers AI quota (10k neurons a day, roughly a few hundred replies). When the quota runs out, Grog just "stares blankly". The free plan won't bill you.
+- **Access is the only gate.** The Worker itself does not verify the Access JWT, and display names are still free text, so anyone added to the Access policy can use any name (and its memories). Without Access, anyone with the link can chat and use up the free Workers AI quota (10k neurons a day, roughly a few hundred replies). When the quota runs out, Grog just "stares blankly". The free plan won't bill you.
 - **Duplicate leave message**: if both `webSocketError` and `webSocketClose` fire for one socket, "X leaves." may show up twice. This is cosmetic.
 - Every join triggers a Grog greeting, which costs one AI call.
 
