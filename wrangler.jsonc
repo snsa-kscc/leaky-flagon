@@ -1,0 +1,13 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "leaky-flagon",
+  "main": "src/index.js",
+  "compatibility_date": "2026-11-25",
+  "assets": { "directory": "./public" },
+  "ai": { "binding": "AI" },
+  "durable_objects": {
+    "bindings": [{ "name": "TAVERN", "class_name": "Tavern" }]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Tavern"] }],
+  "observability": { "enabled": true }
+}

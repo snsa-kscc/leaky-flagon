@@ -1,0 +1,218 @@
+import { DurableObject } from "cloudflare:workers";
+
+const BOT = "Grog";
+const MODEL = "@cf/meta/llama-3.3-70b-instruct-fp8-fast";
+const QUIET_MS = 90_000; // Grog mutters if the room is silent this long
+const HISTORY = 30; // messages fed to the model
+const BACKLOG = 50; // messages sent to a newcomer
+const MAX_TEXT = 400;
+const MIN_GAP_MS = 800; // per-socket flood guard
+
+// Worker entry: static assets are served automatically from ./public;
+// only /ws/<room> reaches this code, and each room name is its own Durable Object.
+export default {
+  async fetch(request, env) {
+    const m = new URL(request.url).pathname.match(/^\/ws\/([a-z0-9-]{1,32})$/);
+    if (!m) return new Response("Not found", { status: 404 });
+    if (request.headers.get("Upgrade") !== "websocket") {
+      return new Response("Expected a WebSocket", { status: 426 });
+    }
+    return env.TAVERN.getByName(m[1]).fetch(request);
+  },
+};
+
+export class Tavern extends DurableObject {
+  constructor(ctx, env) {
+    super(ctx, env);
+    this.sql = ctx.storage.sql;
+    this.sql.exec(`
+      CREATE TABLE IF NOT EXISTS messages (id INTEGER PRIMARY KEY AUTOINCREMENT, ts INTEGER, who TEXT, text TEXT);
+      CREATE TABLE IF NOT EXISTS patrons  (name TEXT PRIMARY KEY, visits INTEGER, last_seen INTEGER, facts TEXT NOT NULL DEFAULT '');
+      CREATE TABLE IF NOT EXISTS state    (k TEXT PRIMARY KEY, v TEXT);
+    `);
+    this.busy = false; // Grog is mid-reply
+    this.again = false; // more chatter arrived while he was talking
+  }
+
+  // ---- connection lifecycle (WebSocket Hibernation API) ----
+
+  async fetch(request) {
+    const name = (new URL(request.url).searchParams.get("name") || "").trim().slice(0, 24);
+    if (!name || name.toLowerCase() === BOT.toLowerCase()) {
+      return new Response("Pick another name", { status: 400 });
+    }
+
+    const [client, server] = Object.values(new WebSocketPair());
+    this.ctx.acceptWebSocket(server);
+    server.serializeAttachment({ name, last: 0 });
+
+    const visits = this.sql.exec(
+      `INSERT INTO patrons (name, visits, last_seen) VALUES (?, 1, ?)
+       ON CONFLICT(name) DO UPDATE SET visits = visits + 1, last_seen = excluded.last_seen
+       RETURNING visits`, name, Date.now()).one().visits;
+
+    const backlog = this.sql.exec(
+      `SELECT * FROM (SELECT ts, who, text FROM messages ORDER BY id DESC LIMIT ?) ORDER BY ts`, BACKLOG).toArray();
+    server.send(JSON.stringify({ type: "hello", backlog, mood: this.mood() }));
+
+    this.post("*", `${name} walks in${visits > 1 ? ` (visit #${visits})` : " for the first time"}.`);
+    this.presence();
+    this.ctx.waitUntil(this.respond());
+    return new Response(null, { status: 101, webSocket: client });
+  }
+
+  async webSocketMessage(ws, raw) {
+    const me = ws.deserializeAttachment();
+    let text;
+    try { text = String(JSON.parse(raw).text || "").trim().slice(0, MAX_TEXT); } catch { return; }
+    if (!text || Date.now() - me.last < MIN_GAP_MS) return;
+    ws.serializeAttachment({ ...me, last: Date.now() });
+
+    this.post(me.name, text);
+    await this.respond();
+  }
+
+  async webSocketClose(ws) {
+    this.leave(ws);
+  }
+
+  async webSocketError(ws) {
+    this.leave(ws);
+  }
+
+  leave(ws) {
+    const { name } = ws.deserializeAttachment();
+    this.post("*", `${name} leaves.`);
+    this.presence(ws);
+  }
+
+  // Fires after QUIET_MS of silence (rescheduled by every post).
+  async alarm() {
+    if (this.ctx.getWebSockets().length === 0) return;
+    await this.respond("The room has gone quiet for a while. Break the silence your own way — a story, a complaint, a rumor, or a jab at someone present.");
+  }
+
+  // ---- the room ----
+
+  post(who, text) {
+    const ts = Date.now();
+    this.sql.exec(`INSERT INTO messages (ts, who, text) VALUES (?, ?, ?)`, ts, who, text);
+    this.broadcast({ type: "msg", ts, who, text });
+    // Only humans reset the quiet timer, so Grog never keeps himself chatting in an empty-ish room.
+    if (who !== BOT) this.ctx.storage.setAlarm(ts + QUIET_MS);
+  }
+
+  broadcast(obj, except) {
+    const data = JSON.stringify(obj);
+    for (const ws of this.ctx.getWebSockets()) {
+      if (ws === except) continue;
+      try { ws.send(data); } catch { /* socket already gone */ }
+    }
+  }
+
+  present(except) {
+    const names = this.ctx.getWebSockets().filter((ws) => ws !== except)
+      .map((ws) => ws.deserializeAttachment().name);
+    return [...new Set(names)];
+  }
+
+  presence(except) {
+    this.broadcast({ type: "presence", names: this.present(except) }, except);
+  }
+
+  mood() {
+    const row = this.sql.exec(`SELECT v FROM state WHERE k = 'mood'`).toArray()[0];
+    return row ? Number(row.v) : 0;
+  }
+
+  // ---- Grog ----
+
+  // Single-flight: Durable Objects are single-threaded, but awaiting the AI call lets
+  // other messages arrive. Instead of replying to each, we reply once more at the end.
+  async respond(nudge) {
+    if (this.busy) { this.again = true; return; }
+    this.busy = true;
+    try {
+      do {
+        this.again = false;
+        await this.speak(nudge);
+        nudge = undefined;
+      } while (this.again);
+    } catch (err) {
+      console.error("Grog choked:", err);
+      this.broadcast({ type: "msg", ts: Date.now(), who: "*", text: `${BOT} stares blankly into the middle distance.` });
+    } finally {
+      this.busy = false;
+      this.broadcast({ type: "typing", on: false });
+    }
+  }
+
+  async speak(nudge) {
+    const here = this.present();
+    if (here.length === 0) return;
+    this.broadcast({ type: "typing", on: true });
+
+    const history = this.sql.exec(
+      `SELECT * FROM (SELECT id, who, text FROM messages ORDER BY id DESC LIMIT ?) ORDER BY id`, HISTORY).toArray();
+    const lastHuman = [...history].reverse().find((m) => m.who !== BOT && m.who !== "*")?.who;
+
+    const patrons = here.map((n) => {
+      const p = this.sql.exec(`SELECT visits, facts FROM patrons WHERE name = ?`, n).toArray()[0];
+      const facts = p?.facts ? ` You remember: ${p.facts.split("\n").join("; ")}.` : "";
+      return `- ${n} (visit #${p?.visits ?? 1}).${facts}`;
+    }).join("\n");
+
+    const mood = this.mood();
+    const system = `You are ${BOT}, the half-orc barkeep of "The Leaky Flagon", a tavern that exists in one room of the internet.
+You are gruff, theatrical, nosy and secretly sentimental. You have a long memory and love bringing up things patrons told you before.
+Reply in 1-3 short sentences, fully in character; you may describe actions in *asterisks*. Never mention being an AI or a program.
+Your current mood is ${mood} on a scale from -5 (furious) to 5 (jolly). Let it color your tone, and let the conversation shift it.
+
+Patrons in the room right now:
+${patrons}
+
+Lines starting with "*" are narration, not speech.
+Respond ONLY with JSON: {"reply": string, "mood": integer from -5 to 5 (your mood after this), "remember": a short fact worth remembering about ${lastHuman ?? "the last speaker"} from what they just said, or "" if nothing new}.`;
+
+    const transcript = history.map((m) => (m.who === "*" ? `* ${m.text}` : `${m.who}: ${m.text}`)).join("\n");
+    const user = `${transcript}\n\n${nudge ?? `Respond as ${BOT}.`}`;
+
+    const result = await this.env.AI.run(MODEL, {
+      messages: [{ role: "system", content: system }, { role: "user", content: user }],
+      max_tokens: 300,
+      response_format: {
+        type: "json_schema",
+        json_schema: {
+          type: "object",
+          properties: { reply: { type: "string" }, mood: { type: "integer" }, remember: { type: "string" } },
+          required: ["reply", "mood", "remember"],
+        },
+      },
+    });
+
+    const out = parseReply(result.response);
+    if (!out.reply) return;
+
+    this.post(BOT, out.reply.slice(0, 600));
+
+    if (Number.isFinite(out.mood)) {
+      const next = Math.max(-5, Math.min(5, Math.round(out.mood)));
+      this.sql.exec(`INSERT OR REPLACE INTO state (k, v) VALUES ('mood', ?)`, String(next));
+      this.broadcast({ type: "mood", mood: next });
+    }
+
+    const fact = typeof out.remember === "string" ? out.remember.trim().slice(0, 160) : "";
+    if (fact && lastHuman) {
+      const old = this.sql.exec(`SELECT facts FROM patrons WHERE name = ?`, lastHuman).toArray()[0]?.facts ?? "";
+      const facts = [...old.split("\n").filter(Boolean), fact].slice(-6).join("\n");
+      this.sql.exec(`UPDATE patrons SET facts = ? WHERE name = ?`, facts, lastHuman);
+    }
+  }
+}
+
+// Workers AI returns an object in JSON mode, but be forgiving if a model hands back a string.
+function parseReply(response) {
+  if (response && typeof response === "object") return response;
+  const s = String(response ?? "");
+  try { return JSON.parse(s.slice(s.indexOf("{"), s.lastIndexOf("}") + 1)); } catch { return { reply: s.trim() }; }
+}

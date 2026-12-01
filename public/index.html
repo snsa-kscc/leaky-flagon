@@ -1,0 +1,152 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>The Leaky Flagon</title>
+<style>
+  :root { --wood:#2a1a10; --wood2:#3b2416; --amber:#f2a541; --cream:#f5e6c8; --dim:#b59a78; }
+  * { box-sizing: border-box; }
+  body { margin:0; min-height:100vh; display:flex; flex-direction:column; align-items:center;
+         background: radial-gradient(circle at 50% 0%, #4a2c18, var(--wood) 70%); color:var(--cream);
+         font: 16px/1.45 Georgia, "Times New Roman", serif; }
+  header { width:min(760px,100%); padding:18px 16px 8px; display:flex; align-items:center; gap:14px; }
+  h1 { margin:0; font-size:1.6rem; color:var(--amber); letter-spacing:.5px; flex:1; }
+  h1 small { display:block; font-size:.8rem; color:var(--dim); font-style:italic; letter-spacing:0; }
+  #mood { text-align:center; min-width:110px; }
+  #moodFace { font-size:2rem; line-height:1; }
+  #moodBar { height:6px; border-radius:3px; background:#1a0f08; margin-top:4px; overflow:hidden; }
+  #moodFill { height:100%; width:50%; background:var(--amber); transition:width .6s, background .6s; }
+  #moodLabel { font-size:.75rem; color:var(--dim); }
+  main { width:min(760px,100%); flex:1; display:flex; flex-direction:column; padding:0 16px 16px; min-height:0; }
+  #here { font-size:.85rem; color:var(--dim); margin-bottom:6px; }
+  #log { flex:1; overflow-y:auto; background:rgba(0,0,0,.25); border:1px solid #5a3a22; border-radius:10px;
+         padding:12px 14px; height:60vh; }
+  .m { margin:6px 0; overflow-wrap:anywhere; }
+  .m b { color:var(--amber); }
+  .m.grog b { color:#8fd18f; }
+  .m.grog { background:rgba(143,209,143,.07); border-left:3px solid #8fd18f; padding:4px 8px; border-radius:4px; }
+  .m.me b { color:#7fb8ff; }
+  .m.nar { color:var(--dim); font-style:italic; font-size:.9rem; }
+  .m time { color:#7a6448; font-size:.7rem; margin-left:6px; }
+  #typing { height:1.4em; font-size:.85rem; color:var(--dim); font-style:italic; padding:2px 4px; }
+  form { display:flex; gap:8px; }
+  input { flex:1; padding:10px 12px; border-radius:8px; border:1px solid #5a3a22; background:#1a0f08; color:var(--cream); font:inherit; }
+  input:focus-visible, button:focus-visible { outline:2px solid var(--amber); outline-offset:1px; }
+  button { padding:10px 16px; border-radius:8px; border:0; background:var(--amber); color:#2a1a10; font:inherit; font-weight:bold; cursor:pointer; }
+  button:disabled { opacity:.5; cursor:default; }
+  #gate { position:fixed; inset:0; display:flex; align-items:center; justify-content:center; background:rgba(20,12,6,.85); }
+  #gate form { flex-direction:column; background:var(--wood2); padding:24px; border-radius:12px; border:1px solid #5a3a22; width:min(340px,90vw); }
+  #gate p { margin:0 0 4px; color:var(--dim); font-size:.9rem; }
+  [hidden] { display:none !important; }
+</style>
+</head>
+<body>
+<header>
+  <h1>🍺 The Leaky Flagon <small id="roomName"></small></h1>
+  <div id="mood" title="Grog's mood">
+    <div id="moodFace" aria-hidden="true">😐</div>
+    <div id="moodBar"><div id="moodFill"></div></div>
+    <div id="moodLabel" aria-live="polite">Grog: meh</div>
+  </div>
+</header>
+<main>
+  <div id="here"></div>
+  <div id="log" role="log" aria-live="polite"></div>
+  <div id="typing"></div>
+  <form id="say">
+    <label for="text" hidden>Say something</label>
+    <input id="text" maxlength="400" autocomplete="off" placeholder="Say something to the room…" disabled>
+    <button disabled>Say</button>
+  </form>
+</main>
+
+<div id="gate">
+  <form id="enter">
+    <h2 style="margin:0;color:var(--amber)">Who goes there?</h2>
+    <p>Grog remembers faces. Use the same name to be remembered.</p>
+    <label for="name" hidden>Your name</label>
+    <input id="name" maxlength="24" placeholder="Your name" required autocomplete="nickname">
+    <button>Push open the door</button>
+  </form>
+</div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const room = (location.hash.slice(1).toLowerCase().replace(/[^a-z0-9-]/g, "") || "main").slice(0, 32);
+$("roomName").textContent = `room: #${room} — change the URL hash for a different room`;
+
+const FACES = ["🤬","😡","😠","😤","😒","😐","🙂","😊","😄","😆","🥳"];
+const WORDS = ["furious","livid","angry","cranky","grumpy","meh","decent","cheerful","merry","jolly","ecstatic"];
+function setMood(m) {
+  const i = Math.max(-5, Math.min(5, m)) + 5;
+  $("moodFace").textContent = FACES[i];
+  $("moodLabel").textContent = `Grog: ${WORDS[i]}`;
+  $("moodFill").style.width = `${i * 10}%`;
+  $("moodFill").style.background = `hsl(${i * 12}, 70%, 55%)`;
+}
+
+let me = localStorage.getItem("flagon-name") || "";
+let ws, retry = 0;
+
+function add({ who, text, ts }) {
+  const log = $("log");
+  const stick = log.scrollHeight - log.scrollTop - log.clientHeight < 60;
+  const div = document.createElement("div");
+  if (who === "*") {
+    div.className = "m nar";
+    div.textContent = text;
+  } else {
+    div.className = "m" + (who === "Grog" ? " grog" : who === me ? " me" : "");
+    const b = document.createElement("b"); b.textContent = who + ": ";
+    const t = document.createElement("time"); t.textContent = new Date(ts).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+    div.append(b, text, t);
+  }
+  log.append(div);
+  if (stick) log.scrollTop = log.scrollHeight;
+}
+
+function enabled(on) { $("text").disabled = !on; $("say").querySelector("button").disabled = !on; if (on) $("text").focus(); }
+
+function connect() {
+  const proto = location.protocol === "https:" ? "wss" : "ws";
+  ws = new WebSocket(`${proto}://${location.host}/ws/${room}?name=${encodeURIComponent(me)}`);
+  ws.onopen = () => { retry = 0; enabled(true); };
+  ws.onmessage = (e) => {
+    const d = JSON.parse(e.data);
+    if (d.type === "hello") { $("log").replaceChildren(); d.backlog.forEach(add); setMood(d.mood); $("log").scrollTop = 1e9; }
+    else if (d.type === "msg") add(d);
+    else if (d.type === "mood") setMood(d.mood);
+    else if (d.type === "typing") $("typing").textContent = d.on ? "Grog is wiping a mug and thinking…" : "";
+    else if (d.type === "presence") $("here").textContent = `In the room: ${d.names.join(", ")}`;
+  };
+  ws.onclose = () => {
+    enabled(false);
+    $("typing").textContent = "The door slammed shut. Reconnecting…";
+    setTimeout(connect, Math.min(1000 * 2 ** retry++, 15000));
+  };
+}
+
+$("enter").onsubmit = (e) => {
+  e.preventDefault();
+  me = $("name").value.trim();
+  if (!me) return;
+  if (me.toLowerCase() === "grog") { $("name").value = ""; $("name").placeholder = "There's only one Grog. Try again."; return; }
+  localStorage.setItem("flagon-name", me);
+  $("gate").hidden = true;
+  connect();
+};
+$("say").onsubmit = (e) => {
+  e.preventDefault();
+  const text = $("text").value.trim();
+  if (!text || ws?.readyState !== 1) return;
+  ws.send(JSON.stringify({ text }));
+  $("text").value = "";
+};
+window.addEventListener("hashchange", () => location.reload());
+
+$("name").value = me;
+$("name").focus();
+</script>
+</body>
+</html>

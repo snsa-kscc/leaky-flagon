@@ -1,0 +1,21 @@
+{
+  "name": "leaky-flagon",
+  "version": "1.0.0",
+  "description": "A multiplayer tavern with an AI barkeep, on Durable Objects",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "tail": "wrangler tail"
+  },
+  "author": "",
+  "license": "ISC",
+  "type": "commonjs",
+  "devDependencies": {
+    "wrangler": "^4.170.0"
+  },
+  "allowScripts": {
+    "esbuild@0.28.2": true,
+    "workerd@1.20261129.1": true
+  },
+  "private": true
+}
